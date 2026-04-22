@@ -3,8 +3,10 @@
 // found in the LICENSE file.
 
 #include "image_generator_apng.h"
+
 #include <cstddef>
 #include <cstring>
+#include <limits>
 
 #include "flutter/fml/logging.h"
 #include "third_party/skia/include/codec/SkCodec.h"
@@ -66,6 +68,32 @@ SkISize APNGImageGenerator::GetScaledDimensions(float desired_scale) {
   return image_info_.dimensions();
 }
 
+std::optional<APNGImageGenerator::FrameBufferLayout>
+APNGImageGenerator::GetFrameBufferLayout(const SkImageInfo& frame_info) {
+  if (frame_info.bytesPerPixel() <= 0 || frame_info.width() < 0 ||
+      frame_info.height() < 0) {
+    return std::nullopt;
+  }
+
+  const size_t bytes_per_pixel =
+      static_cast<size_t>(frame_info.bytesPerPixel());
+  const size_t frame_width = static_cast<size_t>(frame_info.width());
+  const size_t frame_height = static_cast<size_t>(frame_info.height());
+
+  if (frame_width != 0 &&
+      bytes_per_pixel > std::numeric_limits<size_t>::max() / frame_width) {
+    return std::nullopt;
+  }
+  const size_t frame_row_bytes = bytes_per_pixel * frame_width;
+
+  if (frame_height != 0 &&
+      frame_row_bytes > std::numeric_limits<size_t>::max() / frame_height) {
+    return std::nullopt;
+  }
+
+  return FrameBufferLayout{frame_row_bytes, frame_row_bytes * frame_height};
+}
+
 bool APNGImageGenerator::GetPixels(const SkImageInfo& info,
                                    void* pixels,
                                    size_t row_bytes,
@@ -91,23 +119,17 @@ bool APNGImageGenerator::GetPixels(const SkImageInfo& info,
 
   APNGImage& frame = images_[image_index];
   SkImageInfo frame_info = frame.codec->getInfo();
-  auto frame_row_bytes = frame_info.bytesPerPixel() * frame_info.width();
-
-  if (frame.pixels.empty()) {
-    frame.pixels.resize(frame_row_bytes * frame_info.height());
-    SkCodec::Result result = frame.codec->getPixels(
-        frame.codec->getInfo(), frame.pixels.data(), frame_row_bytes);
-    if (result != SkCodec::kSuccess) {
-      FML_DLOG(ERROR) << "Failed to decode image at index " << image_index
-                      << " (frame index: " << frame_index
-                      << ") of APNG. SkCodec::Result: " << result;
-      return RenderDefaultImage(info, pixels, row_bytes);
-    }
-  }
   if (!frame.frame_info.has_value()) {
     FML_DLOG(ERROR) << "Failed to decode image at index " << image_index
                     << " (frame index: " << frame_index
                     << ") of APNG due to the frame missing data (frame_info).";
+    return false;
+  }
+  const auto frame_buffer_layout = GetFrameBufferLayout(frame_info);
+  if (!frame_buffer_layout.has_value()) {
+    FML_DLOG(ERROR) << "Decoded image at index " << image_index
+                    << " (frame index: " << frame_index
+                    << ") rejected because the frame buffer size overflowed.";
     return false;
   }
   if (
@@ -131,6 +153,19 @@ bool APNGImageGenerator::GetPixels(const SkImageInfo& info,
         << ") is not entirely within the destination surface (width: "
         << info.width() << ", height: " << info.height() << ").";
     return false;
+  }
+  const size_t frame_row_bytes = frame_buffer_layout->row_bytes;
+
+  if (frame.pixels.empty()) {
+    frame.pixels.resize(frame_buffer_layout->allocation_size);
+    SkCodec::Result result = frame.codec->getPixels(
+        frame.codec->getInfo(), frame.pixels.data(), frame_row_bytes);
+    if (result != SkCodec::kSuccess) {
+      FML_DLOG(ERROR) << "Failed to decode image at index " << image_index
+                      << " (frame index: " << frame_index
+                      << ") of APNG. SkCodec::Result: " << result;
+      return RenderDefaultImage(info, pixels, row_bytes);
+    }
   }
 
   //----------------------------------------------------------------------------

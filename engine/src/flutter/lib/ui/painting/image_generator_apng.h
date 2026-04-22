@@ -26,6 +26,11 @@ namespace flutter {
 
 class APNGImageGenerator : public ImageGenerator {
  public:
+  struct FrameBufferLayout {
+    size_t row_bytes;
+    size_t allocation_size;
+  };
+
   ~APNGImageGenerator();
 
   // |ImageGenerator|
@@ -52,6 +57,8 @@ class APNGImageGenerator : public ImageGenerator {
                  std::optional<unsigned int> prior_frame) override;
 
   static std::unique_ptr<ImageGenerator> MakeFromData(sk_sp<SkData> data);
+  static std::optional<FrameBufferLayout> GetFrameBufferLayout(
+      const SkImageInfo& frame_info);
 
  private:
   static constexpr uint8_t kPngSignature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
